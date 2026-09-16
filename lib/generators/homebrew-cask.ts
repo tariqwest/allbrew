@@ -320,7 +320,28 @@ export async function matchOfficialCaskByHomepage(
       return null;
     }
 
-    if (pool.length === 1) return pool[0];
+    // Single-hit registrable-domain fallback is unsafe for broad corporate
+    // apexes (meta.com, apple.com, google.com, …) where one official cask
+    // (e.g. meta-quest-remote-desktop on meta.com) is not the product the
+    // user pasted (e.g. ai.meta.com/meta-ai). Require an explicit preferred
+    // slug or a richer signal — not just apex equality.
+    const BROAD_CORPORATE_APEX = new Set([
+      "meta.com",
+      "facebook.com",
+      "fb.com",
+      "instagram.com",
+      "apple.com",
+      "google.com",
+      "microsoft.com",
+      "amazon.com",
+      "adobe.com",
+      "notion.so",
+      "figma.com",
+    ]);
+    if (pool.length === 1) {
+      if (BROAD_CORPORATE_APEX.has(pageHost)) return null;
+      return pool[0];
+    }
     // Multiple products, no preferred slug: do not guess.
     if (pool.length > 1) return null;
   } catch {

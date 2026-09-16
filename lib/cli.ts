@@ -2669,19 +2669,34 @@ async function brewAutoInstall(result: any, opts: any) {
     updateSpinner.warn(`brew update failed: ${err.message}`);
   }
 
-  // Step 2: brew install
-  // HOMEBREW_NO_REQUIRE_TAP_TRUST: generated packages live in the user's private
-  // tap. Homebrew 6+ refuses to load formulae/casks from untrusted third-party
-  // taps unless the tap is explicitly trusted or this env is set. Matches
-  // update-formulas livecheck + e2e-tap helpers.
+  // Step 2: brew install — HB7 requires explicit `brew trust` (tap trust
+  // preferred); HOMEBREW_NO_REQUIRE_TAP_TRUST is deprecated/removed.
+  // For casks, HB7 rejects `brew install --cask /path/file.rb` entirely
+  // ("Homebrew requires casks to be in a tap") — install by tap-qualified
+  // name after `brew update` instead.
   const installEnv = {
     ...process.env,
     HOMEBREW_DEVELOPER: "1",
     HOMEBREW_NO_AUTO_UPDATE: "1",
-    HOMEBREW_NO_REQUIRE_TAP_TRUST: "1",
   };
-  // Best-effort trust of this formula/cask so subsequent brew ops (services,
-  // reinstall) also work without the env override when the path is inside a tap.
+  let tapSlug: string | null = null;
+  try {
+    const cfg = await (await import("./config.ts"))
+      .loadConfig()
+      .catch(() => null as any);
+    const tapPath = (cfg as any)?.tapPath || opts.tapPath;
+    if (tapPath) {
+      try {
+        const raw = (
+          await execFileAsync("git", ["-C", tapPath, "remote", "get-url", "origin"])
+        ).stdout.trim();
+        const m = raw.match(/github\.com[:/]([^/]+)\/(homebrew-[^/]+?)(?:\.git)?\/?$/i);
+        if (m) tapSlug = `${m[1]}/${m[2].replace(/^homebrew-/, "")}`;
+      } catch {}
+    }
+    if (tapSlug) await execFileAsync("brew", ["trust", "--tap", tapSlug]).catch(() => {});
+    else await execFileAsync("brew", ["trust", "--tap", "tariqwest/tap"]).catch(() => {});
+  } catch {}
   try {
     const trustFlag = isCask ? "--cask" : "--formula";
     await execFileAsync("brew", ["trust", trustFlag, result.filePath], {
@@ -2692,16 +2707,22 @@ async function brewAutoInstall(result: any, opts: any) {
         env: installEnv,
       }).catch(() => {});
     }
-  } catch {
-    // ignore — env override above is the guaranteed path
-  }
+  } catch {}
+  // Prefer tap-qualified name for cask installs on HB7 (file path rejected);
+  // formulae still accept file paths when trusted, but tap name also works.
+  const installTarget =
+    isCask && tapSlug && result.name
+      ? `${tapSlug}/${result.name}`
+      : result.filePath;
+  const installArgs = isCask
+    ? ["install", "--cask", installTarget]
+    : ["install", ...headFlag, installFlag, installTarget];
   const installSpinner = ora(`Running ${installLabel}...`).start();
   try {
-    await execFileAsync(
-      "brew",
-      ["install", ...headFlag, installFlag, result.filePath],
-      { env: installEnv, maxBuffer: 50 * 1024 * 1024 },
-    );
+    await execFileAsync("brew", installArgs, {
+      env: installEnv,
+      maxBuffer: 50 * 1024 * 1024,
+    });
     installSpinner.succeed(`Installed: ${chalk.green(result.name)}`);
 
     if (!isCask && opts.serviceConfig && opts.service !== false) {
