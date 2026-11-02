@@ -376,6 +376,19 @@ z.close()`,
     expect(payload.platformBlocks).not.toContain("atuin-server-");
   });
 
+  it("prefers the hyphenated CLI product over an FFI companion regardless of asset order", async () => {
+    const assets = ["agent-desktop-ffi-v1.0.2-aarch64-apple-darwin.tar.gz", "agent-desktop-v1.0.2-aarch64-apple-darwin.tar.gz"]
+      .map((name) => ({ name, url: `https://example.com/${name}` }));
+    for (const ordered of [assets, [...assets].reverse()]) {
+      const payload = await collectBinaryReleasePayload(
+        { ...repoInfo, name: "agent-desktop" },
+        { tagName: "v1.0.2", assets: ordered },
+      );
+      expect(payload.platformBlocks).toContain("agent-desktop-v#{version}-aarch64-apple-darwin.tar.gz");
+      expect(payload.platformBlocks).not.toContain("agent-desktop-ffi-");
+    }
+  });
+
   it("detects versioned bare universal binaries (afm_0.1.0_macOS_universal)", async () => {
     const bareRelease = {
       tagName: "0.1.0",
@@ -450,6 +463,11 @@ describe("pickArchiveEntrypoint / nested package archives", () => {
     expect(picked).not.toBeNull();
     expect(picked!.sourcePath).toBe("codecane");
     expect(picked!.binName).toBe("codebuffai-freebuff");
+  });
+
+  it("does not select checksum manifests as executable entrypoints", () => {
+    expect(pickArchiveEntrypoint(["SHA256SUMS", "checksums.txt", "libagent.dylib"], "agent-desktop")).toBeNull();
+    expect(pickArchiveEntrypoint(["SHA256SUMS", "agent-desktop"], "agent-desktop")?.sourcePath).toBe("agent-desktop");
   });
 
   it("returns null when archive only has documentation", () => {

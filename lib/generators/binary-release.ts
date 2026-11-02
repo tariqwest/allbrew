@@ -140,7 +140,7 @@ export function pickArchiveEntrypoint(
     const base = m.split("/").pop() || "";
     if (!base || base.startsWith(".")) return false;
     // Hard-refuse documentation / license files (television, toolong archives).
-    if (ARCHIVE_DOC_BASENAME_RE.test(base)) return false;
+    if (ARCHIVE_DOC_BASENAME_RE.test(base) || /^(?:sha\d+|md5|checksums?)(?:sums?)?(?:\.[a-z0-9]+)?$/i.test(base)) return false;
     if (/\.(txt|md|json|sha256|sig|asc|1|html|sample|dylib|so|a|ps1|psm1|bat|sh|rb|py|rs|go|ts|js|css|map)$/i.test(base)) {
       return false;
     }
@@ -326,10 +326,13 @@ export async function collectBinaryReleasePayload(
         productTokens.push(t);
       }
 
-      const idx = productTokens.indexOf(expectedBin);
-      if (idx === 0 && productTokens.length === 1) return 100;
-      if (idx === 0 && productTokens.length > 1) {
-        const rest = productTokens[1];
+      const expectedTokens = expectedBin.split(/[-_.]+/).filter(Boolean);
+      const idx = productTokens.findIndex((_, i) =>
+        expectedTokens.every((token, offset) => productTokens[i + offset] === token),
+      );
+      if (idx === 0 && productTokens.length === expectedTokens.length) return 100;
+      if (idx === 0 && productTokens.length > expectedTokens.length) {
+        const rest = productTokens[expectedTokens.length];
         if (/^(server|daemon|agent|service|headless|core)$/i.test(rest)) return 20;
         return 60;
       }

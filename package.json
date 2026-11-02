@@ -1,6 +1,6 @@
 {
   "name": "allbrew",
-  "version": "0.0.38-dogfood.2",
+  "version": "0.0.38-dogfood.3",
   "description": "Generate Homebrew formulas and casks from arbitrary URLs",
   "type": "module",
   "bin": {
