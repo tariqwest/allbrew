@@ -2,6 +2,7 @@ import { select, input, confirm, checkbox } from "@inquirer/prompts";
 import chalk from "chalk";
 import ora from "ora";
 import { classifyWithHead } from "./classifier.ts";
+import { resolveGithubScope } from "./github-scope.ts";
 import {
   discoverPageDownloads,
   findStoreDownloadGate,
@@ -18,6 +19,7 @@ import {
   getRepoContents,
   getFileContent,
   getBranchTipSha,
+  getRefSha,
 } from "./github.ts";
 import {
   detectBrewInstall,
@@ -1013,6 +1015,32 @@ async function dispatchGithubRepoType(repoInfo, release, opts) {
 
 async function handleGithubRepo(classification, opts) {
   const { owner, repo } = classification;
+  const { path: scopePath, ref: scopeRef } = await resolveGithubScope(
+    classification.ref,
+    classification.path,
+    (ref) => getRefSha(owner, repo, ref),
+  );
+  const readScopedReadme = async () => {
+    if (!scopePath && !scopeRef) return await getReadme(owner, repo);
+    const scoped = await getReadme(owner, repo, scopePath, scopeRef);
+    return scoped || await getReadme(owner, repo);
+  };
+  const readScopedContents = async () => {
+    if (!scopePath && !scopeRef) return await getRepoContents(owner, repo);
+    const scoped = await getRepoContents(owner, repo, scopePath, scopeRef);
+    return Array.isArray(scoped) && scoped.length > 0
+      ? scoped
+      : await getRepoContents(owner, repo);
+  };
+  const readScopedFile = async (name: string) => {
+    const path = scopePath ? `${scopePath}/${name}` : name;
+    const scoped = await getFileContent(owner, repo, path, scopeRef);
+    if (scoped !== null || !scopePath) return scoped;
+    return await getFileContent(owner, repo, name);
+  };
+  const subtreeContents = scopePath ? await getRepoContents(owner, repo, scopePath, scopeRef) : null;
+  const hasSubtree = Array.isArray(subtreeContents) && subtreeContents.length > 0;
+  if (hasSubtree) opts = { ...opts, sourceRef: scopeRef, buildDirectory: scopePath };
   let repoInfo: any = null;
   let release: any = null;
   let releaseSpinner: any = null;
@@ -1048,7 +1076,7 @@ async function handleGithubRepo(classification, opts) {
     return await dispatchGithubRepoType(repoInfo, release, opts);
   }
 
-  if (release) {
+  if (release && !hasSubtree) {
     const preNote =
       release.usedPrereleaseFallback || release.prerelease
         ? chalk.yellow(" [prerelease]")
@@ -1164,7 +1192,7 @@ async function handleGithubRepo(classification, opts) {
         }
       } else {
         const binaryServiceConfig = detectServiceConfig(
-          await getReadme(owner, repo),
+          await readScopedReadme(),
           opts.name || repoInfo.name,
         );
         return await generateWithConfirmation(
@@ -1275,7 +1303,7 @@ async function handleGithubRepo(classification, opts) {
         `  Detected ${chalk.cyan("binary")} assets: ${binAssets.map((a) => a.name).join(", ")}`,
       );
       const binaryServiceConfig = detectServiceConfig(
-        await getReadme(owner, repo),
+        await readScopedReadme(),
         opts.name || repoInfo.name,
       );
       return await generateWithConfirmation(
@@ -1362,7 +1390,7 @@ async function handleGithubRepo(classification, opts) {
 
   // Step 2: Fetch and analyze README
   const readmeSpinner = ora("Fetching README...").start();
-  const readme = await getReadme(owner, repo);
+  const readme = await readScopedReadme();
   let serviceConfigFromReadme: ReturnType<typeof detectServiceConfig> = null;
 
   if (!readme) {
@@ -1440,6 +1468,12 @@ async function handleGithubRepo(classification, opts) {
       }
     }
 
+    if (hasSubtree) {
+      const title = readme.match(/^#\s+`?([A-Za-z0-9][A-Za-z0-9._-]*)`?\s*$/m)?.[1];
+      repoInfo = { ...repoInfo, name: title || scopePath.split("/").pop() };
+      const makefile = await readScopedFile("Makefile");
+      opts = { ...opts, buildTarget: makefile?.match(/go\s+build[^\n]*\s(\.\/cmd\/[A-Za-z0-9_./-]+)/)?.[1] };
+    }
     // Detect install method and service hints from README
     const method = detectInstallMethod(
       readme,
@@ -1563,11 +1597,7 @@ async function handleGithubRepo(classification, opts) {
         case "build": {
           // README `make all` often wraps a language package manager. Prefer
           // Cargo.toml / go.mod markers over a non-PREFIX-aware Makefile.
-          const cargoTomlForBuild = await getFileContent(
-            owner,
-            repo,
-            "Cargo.toml",
-          );
+          const cargoTomlForBuild = await readScopedFile("Cargo.toml");
           if (cargoTomlForBuild) {
             const resolved = await resolveCargoGithubInstall(
               owner,
@@ -1596,7 +1626,7 @@ async function handleGithubRepo(classification, opts) {
               opts,
             );
           }
-          const goModForBuild = await getFileContent(owner, repo, "go.mod");
+          const goModForBuild = await readScopedFile("go.mod");
           if (goModForBuild) {
             console.log(
               chalk.dim(
@@ -1615,18 +1645,14 @@ async function handleGithubRepo(classification, opts) {
           }
           // Makefile often wraps `swift build` (e.g. SwiftPlantUML). Prefer
           // Package.swift with .executable products over bare make install.
-          const packageSwiftForBuild = await getFileContent(
-            owner,
-            repo,
-            "Package.swift",
-          );
+          const packageSwiftForBuild = await readScopedFile("Package.swift");
           if (packageSwiftForBuild) {
             const { parseSpmExecutableProducts } = await import(
               "./generators/spm-package.ts"
             );
             const spmBins = parseSpmExecutableProducts(packageSwiftForBuild);
             if (spmBins.length > 0) {
-              const rootFilesForBuild = await getRepoContents(owner, repo);
+              const rootFilesForBuild = await readScopedContents();
               const rootNamesForBuild = (Array.isArray(rootFilesForBuild)
                 ? rootFilesForBuild
                 : []
@@ -1700,12 +1726,8 @@ async function handleGithubRepo(classification, opts) {
           );
           break;
         case "swift": {
-          const packageSwiftText = await getFileContent(
-            owner,
-            repo,
-            "Package.swift",
-          );
-          const rootFilesForSwift = await getRepoContents(owner, repo);
+          const packageSwiftText = await readScopedFile("Package.swift");
+          const rootFilesForSwift = await readScopedContents();
           const rootNamesForSwift = (Array.isArray(rootFilesForSwift)
             ? rootFilesForSwift
             : []
@@ -1738,7 +1760,7 @@ async function handleGithubRepo(classification, opts) {
 
   // Step 3: Detect from repo files
   const filesSpinner = ora("Inspecting repository files...").start();
-  const files = await getRepoContents(owner, repo);
+  const files = await readScopedContents();
   const rootFiles = Array.isArray(files) ? files : [];
   const fileNames = rootFiles.map((f) => f.name);
   filesSpinner.succeed(`Found ${rootFiles.length} root files`);
@@ -1780,7 +1802,7 @@ async function handleGithubRepo(classification, opts) {
         break;
       }
       case "npm": {
-        const pkgJson = await getFileContent(owner, repo, "package.json");
+        const pkgJson = await readScopedFile("package.json");
         let packageName = repoInfo.name;
         if (pkgJson) {
           try {
@@ -1835,7 +1857,7 @@ async function handleGithubRepo(classification, opts) {
         });
       }
       case "cargo": {
-        const cargoToml = await getFileContent(owner, repo, "Cargo.toml");
+        const cargoToml = await readScopedFile("Cargo.toml");
         const resolved = await resolveCargoGithubInstall(
           owner,
           repo,
@@ -1876,11 +1898,7 @@ async function handleGithubRepo(classification, opts) {
           opts,
         );
       case "swift": {
-        const packageSwiftText = await getFileContent(
-          owner,
-          repo,
-          "Package.swift",
-        );
+        const packageSwiftText = await readScopedFile("Package.swift");
         await assertSpmPackageInstallable(
           packageSwiftText,
           fileNames,

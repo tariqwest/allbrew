@@ -70,6 +70,8 @@ export type CargoPackagePayload = FormulaCommonFields & {
 
 export type GoPackagePayload = FormulaCommonFields & {
   template: "go_package";
+  buildDirectory?: string;
+  buildTarget?: string;
   fullName: string;
   defaultBranch: string;
   licenseLine: string;

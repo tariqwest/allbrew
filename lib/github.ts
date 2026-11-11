@@ -213,9 +213,16 @@ export function pickReleaseWithAppAssets(
   return null;
 }
 
-export async function getReadme(owner, repo) {
+export async function getRefSha(owner: string, repo: string, ref: string): Promise<string> {
+  const { data } = await getOctokit().rest.repos.getCommit({ owner, repo, ref });
+  return data.sha;
+}
+
+export async function getReadme(owner, repo, path = "", ref?: string) {
   try {
-    const { data } = await getOctokit().rest.repos.getReadme({ owner, repo });
+    const { data } = path
+      ? await getOctokit().rest.repos.getReadmeInDirectory({ owner, repo, dir: path, ...(ref ? { ref } : {}) })
+      : await getOctokit().rest.repos.getReadme({ owner, repo, ...(ref ? { ref } : {}) });
     return Buffer.from(data.content, String(data.encoding || "base64") as BufferEncoding).toString("utf-8");
   } catch (err: any) {
     if (err?.status === 404) return null;
@@ -223,9 +230,9 @@ export async function getReadme(owner, repo) {
   }
 }
 
-export async function getRepoContents(owner, repo, path = '') {
+export async function getRepoContents(owner, repo, path = '', ref?: string) {
   try {
-    const { data } = await getOctokit().rest.repos.getContent({ owner, repo, path });
+    const { data } = await getOctokit().rest.repos.getContent({ owner, repo, path, ...(ref ? { ref } : {}) });
     if (Array.isArray(data)) {
       return data.map(item => ({
         name: item.name,
@@ -241,9 +248,9 @@ export async function getRepoContents(owner, repo, path = '') {
   }
 }
 
-export async function getFileContent(owner, repo, path) {
+export async function getFileContent(owner, repo, path, ref?: string) {
   try {
-    const { data } = await getOctokit().rest.repos.getContent({ owner, repo, path });
+    const { data } = await getOctokit().rest.repos.getContent({ owner, repo, path, ...(ref ? { ref } : {}) });
     if (Array.isArray(data)) return null;
     if (data.type !== 'file') return null;
     return Buffer.from(data.content, String(data.encoding || "base64") as BufferEncoding).toString("utf-8");

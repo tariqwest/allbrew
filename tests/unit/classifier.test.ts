@@ -28,13 +28,31 @@ describe("classify", () => {
       expect(result.repo).toBe("wander");
     });
 
+    it("retains ref and subtree for GitHub tree URLs", () => {
+      expect(classify("https://github.com/sqliteai/sqlite-memory/tree/main/cli")).toMatchObject({
+        type: "github-repo",
+        owner: "sqliteai",
+        repo: "sqlite-memory",
+        ref: "main",
+        path: "cli",
+      });
+    });
+
+    it("uses the containing directory for GitHub blob URLs", () => {
+      expect(classify("https://github.com/muety/wakapi/blob/main/src/README.md")).toMatchObject({
+        type: "github-repo",
+        ref: "main",
+        path: "src",
+      });
+    });
+
     it("matches GitHub tree/blob URLs as github-repo", () => {
-      const result = classify(
-        "https://github.com/muety/wakapi/tree/master/src",
-      );
+      const result = classify("https://github.com/muety/wakapi/tree/master/src");
       expect(result.type).toBe("github-repo");
       expect(result.owner).toBe("muety");
       expect(result.repo).toBe("wakapi");
+      expect(result.ref).toBe("master");
+      expect(result.path).toBe("src");
     });
 
     it("normalizes tree URL to repo root", () => {

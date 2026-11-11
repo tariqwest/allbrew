@@ -9,11 +9,11 @@ ${p.licenseLine}${p.urlLines}  head "https://github.com/${p.fullName}.git", bran
 ${p.livecheckBlock}${p.allbrewDependency ? `  depends_on "${p.allbrewDependency}"\n` : ""}  depends_on "go" => :build
 
   def install
-    system "go", "build", *std_go_args(ldflags: "-s -w")
+${p.buildDirectory ? `    cd "${p.buildDirectory}" do\n  ` : ""}    system "go", "build", *std_go_args(ldflags: "-s -w")${p.buildTarget ? `, "${p.buildTarget}"` : ""}${p.buildDirectory ? "\n    end" : ""}
   end
 
 ${p.serviceBlock}  test do
-    assert_match version.to_s, shell_output("#{bin}/${p.testBinName} --version")
+${p.buildDirectory ? `    system "#{bin}/${p.testBinName}", "--help"` : `    assert_match version.to_s, shell_output("#{bin}/${p.testBinName} --version")`}
   end
 end
 `;

@@ -8,6 +8,7 @@ import {
   assertSafeFetchUrl,
 } from "../utils.ts";
 import { hashUrl } from "../sha256.ts";
+import { getRefSha } from "../github.ts";
 import { goModuleLivecheckBlock } from "./livecheck.ts";
 import { buildServiceBlock, serviceFromOptions } from "./service.ts";
 import type { GoPackagePayload } from "../template-payload.ts";
@@ -72,7 +73,13 @@ export async function collectGoPackagePayload(
     (ghFullName ? `https://github.com/${ghFullName}` : `https://${goModule}`);
 
   let urlLines = "";
-  if (release?.tarballUrl || release?.tagName) {
+  if (options.sourceRef && ghFullName) {
+    const [owner, repo] = ghFullName.split("/");
+    const sha = await getRefSha(owner, repo, options.sourceRef);
+    const sourceUrl = `https://github.com/${ghFullName}/archive/${sha}.tar.gz`;
+    const sha256 = await hashUrl(sourceUrl);
+    urlLines = `  url ${rubyString(sourceUrl)}\n  version ${rubyString(`0.0.0-${sha.slice(0, 12)}`)}\n  sha256 ${rubyString(sha256)}\n`;
+  } else if (release?.tarballUrl || release?.tagName) {
     const sourceUrl =
       release.tarballUrl ||
       `https://github.com/${ghFullName}/archive/refs/tags/${release.tagName}.tar.gz`;
@@ -88,6 +95,8 @@ export async function collectGoPackagePayload(
 
   return {
     template: "go_package",
+    buildDirectory: options.buildDirectory ? rubyEscape(options.buildDirectory) : undefined,
+    buildTarget: options.buildTarget ? rubyEscape(options.buildTarget) : undefined,
     name,
     className,
     desc: rubyEscape(desc),
@@ -96,7 +105,7 @@ export async function collectGoPackagePayload(
     defaultBranch: rubyEscape(repoInfo?.defaultBranch || "main"),
     licenseLine: license ? `  license ${rubyString(license)}\n` : "",
     urlLines,
-    livecheckBlock: goModuleLivecheckBlock(goModule),
+    livecheckBlock: options.sourceRef ? "  livecheck do\n    skip \"Commit-pinned GitHub ref\"\n  end\n\n" : goModuleLivecheckBlock(goModule),
     allbrewDependency: rubyEscape(getAllbrewFormulaDependency()),
     testBinName: rubyEscape(options.binName || name),
     serviceBlock: buildServiceBlock(serviceFromOptions(options, name), name),

@@ -75,7 +75,7 @@ const CLASSIFY_UA_BROWSER = "allbrew/1.0";
 const SHEBANG_RE =
   /^#!\s*(?:\/usr\/bin\/env[ \t]+|\/(?:usr\/bin\/|bin\/))(?:ba|z)?sh\b/im;
 
-export function classify(url) {
+export function classify(url: string) {
   const parsed = new URL(url);
   const path = parsed.pathname.toLowerCase();
 
@@ -135,11 +135,18 @@ export function classify(url) {
 
   const ghTreeMatch = url.match(GITHUB_REPO_TREE_RE);
   if (ghTreeMatch && !GITHUB_RESERVED_OWNERS.has(ghTreeMatch[1].toLowerCase())) {
+    const [, owner, rawRepo, view] = ghTreeMatch;
+    const segments = new URL(url).pathname.split("/").filter(Boolean).slice(3);
+    const repoPath = view === "blob" ? segments.slice(0, -1) : segments;
+    const ref = repoPath.shift();
+    const path = repoPath.join("/");
     return {
       type: "github-repo",
-      url: `https://github.com/${ghTreeMatch[1]}/${ghTreeMatch[2]}`,
-      owner: ghTreeMatch[1],
-      repo: ghTreeMatch[2].replace(/\.git$/, ""),
+      url: `https://github.com/${owner}/${rawRepo}`,
+      owner,
+      repo: rawRepo.replace(/\.git$/, ""),
+      ref,
+      path: path || undefined,
     };
   }
 
