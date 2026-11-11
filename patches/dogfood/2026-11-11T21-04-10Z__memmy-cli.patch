@@ -1,0 +1,81 @@
+diff --git a/lib/sha256.ts b/lib/sha256.ts
+index fae5bda..d39f3fe 100644
+--- a/lib/sha256.ts
++++ b/lib/sha256.ts
+@@ -148,7 +148,16 @@ export async function downloadAndHash(
+       ? response.headers.get(name) || ""
+       : "";
+   const contentLength = Number(getHeader("content-length"));
+-  if (Number.isFinite(contentLength) && contentLength > 0) {
++  const contentEncoding = getHeader("content-encoding").toLowerCase();
++  // Fetch implementations may transparently decompress the body while leaving
++  // the compressed Content-Length header intact (e.g. Bun with gzip).
++  const bodyMayBeDecompressed =
++    contentEncoding !== "" && contentEncoding !== "identity";
++  if (
++    Number.isFinite(contentLength) &&
++    contentLength > 0 &&
++    !bodyMayBeDecompressed
++  ) {
+     if (totalBytes !== contentLength) {
+       throw new Error(
+         `Download for ${url} is truncated: expected ${contentLength} bytes but received ${totalBytes}`,
+diff --git a/tests/unit/sha256.test.ts b/tests/unit/sha256.test.ts
+index dca931b..15775c0 100644
+--- a/tests/unit/sha256.test.ts
++++ b/tests/unit/sha256.test.ts
+@@ -120,6 +120,54 @@ describe("downloadAndHash", () => {
+     );
+   });
+ 
++  it("does not compare a decompressed body to compressed Content-Length", async () => {
++    const data = "decompressed response body";
++    const compressedResponse = {
++      ...mockResponse(data),
++      headers: {
++        get: (name: string) => {
++          switch (name.toLowerCase()) {
++            case "content-length":
++              return "12";
++            case "content-encoding":
++              return "gzip";
++            default:
++              return "";
++          }
++        },
++      },
++    };
++    global.fetch = mock(() => Promise.resolve(compressedResponse)) as any;
++
++    const result = await downloadAndHash("https://example.com/compressed");
++    expect(result.size).toBe(Buffer.byteLength(data));
++    expect(result.buffer!.toString()).toBe(data);
++  });
++
++  it("does not compare a decompressed body to compressed Content-Length", async () => {
++    const data = "decompressed response body";
++    const compressedResponse = {
++      ...mockResponse(data),
++      headers: {
++        get: (name: string) => {
++          switch (name.toLowerCase()) {
++            case "content-length":
++              return "12";
++            case "content-encoding":
++              return "gzip";
++            default:
++              return "";
++          }
++        },
++      },
++    };
++    global.fetch = mock(() => Promise.resolve(compressedResponse)) as any;
++
++    const result = await downloadAndHash("https://example.com/compressed");
++    expect(result.size).toBe(Buffer.byteLength(data));
++    expect(result.buffer!.toString()).toBe(data);
++  });
++
+ it("handles multi-chunk streams correctly", async () => {
+     const chunk1 = Buffer.from("hello ");
+     const chunk2 = Buffer.from("world");
