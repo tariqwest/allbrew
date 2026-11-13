@@ -60,11 +60,18 @@ function logStep(message: string) {
   console.log(`\n${colors.blue}▶${colors.reset} ${message}`);
 }
 
+const NON_INTERACTIVE_ENV = {
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_ASKPASS: "/usr/bin/false",
+  SSH_ASKPASS: "/usr/bin/false",
+};
+
 function run(command: string, args: string[], options: any = {}) {
   logInfo(`${command} ${args.join(" ")}`);
   execFileSync(command, args, {
     cwd: ROOT_DIR,
     stdio: "inherit",
+    env: { ...process.env, ...NON_INTERACTIVE_ENV },
     ...options,
   });
 }
@@ -74,8 +81,67 @@ function output(command: string, args: string[], options: any = {}) {
     cwd: ROOT_DIR,
     encoding: "utf-8",
     stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, ...NON_INTERACTIVE_ENV },
     ...options,
   }).trim();
+}
+
+const CREDENTIAL_HELPER_ENV = "ALLBREW_RELEASE_TOKEN";
+
+function hasCredentialHelper(cwd: string) {
+  try {
+    const configured = output("git", ["config", "--get-all", "credential.helper"], {
+      cwd,
+    });
+    return configured.split("\n").some((line) => line.trim() !== "");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve a push token from GITHUB_TOKEN or the already-authenticated `gh` CLI.
+ * Returns null when neither is available.
+ */
+function resolvePushToken(): string | null {
+  if (GITHUB_TOKEN) return GITHUB_TOKEN;
+  try {
+    const token = output("gh", ["auth", "token"]);
+    return token || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `git push` that cannot block on a credential prompt: when git has no
+ * credential helper we borrow GITHUB_TOKEN or `gh`'s token through an
+ * ephemeral helper. The token stays in the child's environment, never argv.
+ */
+function gitPush(ref: string, options: any = {}) {
+  const cwd = options.cwd || ROOT_DIR;
+  if (hasCredentialHelper(cwd)) {
+    run("git", ["push", "origin", ref], options);
+    return;
+  }
+
+  const token = resolvePushToken();
+  if (!token) {
+    run("git", ["push", "origin", ref], options);
+    return;
+  }
+
+  run(
+    "git",
+    [
+      "-c",
+      `credential.helper=!f() { echo username=x-access-token; echo "password=$${CREDENTIAL_HELPER_ENV}"; }; f`,
+      "push",
+      "origin",
+      ref,
+    ],
+    { env: { ...process.env, ...NON_INTERACTIVE_ENV, [CREDENTIAL_HELPER_ENV]: token }, ...options },
+  );
 }
 
 function readJson(path: string) {
@@ -427,7 +493,7 @@ function publishFormulaToTap(version: string, sha256: string) {
     const branch = output("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
       cwd: tapDir,
     });
-    run("git", ["push", "origin", branch], { cwd: tapDir });
+    gitPush(branch, { cwd: tapDir });
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
@@ -622,8 +688,8 @@ function rebaseAndReleaseDogfood(baseVersion: string) {
       `dogfood v${nextDogfoodVersion}`,
     ]);
 
-    run("git", ["push", "origin", DOGFOOD_BRANCH]);
-    run("git", ["push", "origin", `v${nextDogfoodVersion}`]);
+    gitPush(DOGFOOD_BRANCH);
+    gitPush(`v${nextDogfoodVersion}`);
 
     const dogfoodSha = sha256Url(
       `https://github.com/${SOURCE_REPO}/archive/refs/tags/v${nextDogfoodVersion}.tar.gz`,
@@ -680,7 +746,7 @@ function publishDogfoodFormulaToTap(version: string, sha256: string) {
     const branch = output("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
       cwd: tapDir,
     });
-    run("git", ["push", "origin", branch], { cwd: tapDir });
+    gitPush(branch, { cwd: tapDir });
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
@@ -791,8 +857,8 @@ async function main() {
     const branch = output("git", ["rev-parse", "--abbrev-ref", "HEAD"]);
 
     logStep("Pushing release tag");
-    run("git", ["push", "origin", branch]);
-    run("git", ["push", "origin", tagName]);
+    gitPush(branch);
+    gitPush(tagName);
 
     logStep("Publishing GitHub release asset");
     const release = await createOrUpdateRelease(nextVersion, artifact.sha256);
