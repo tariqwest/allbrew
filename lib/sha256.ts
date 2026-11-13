@@ -148,8 +148,9 @@ export async function downloadAndHash(
       ? response.headers.get(name) || ""
       : "";
   const contentLength = Number(getHeader("content-length"));
+  const contentEncoding = getHeader("content-encoding").trim().toLowerCase();
   if (Number.isFinite(contentLength) && contentLength > 0) {
-    if (totalBytes !== contentLength) {
+    if ((!contentEncoding || contentEncoding === "identity") && totalBytes !== contentLength) {
       throw new Error(
         `Download for ${url} is truncated: expected ${contentLength} bytes but received ${totalBytes}`,
       );

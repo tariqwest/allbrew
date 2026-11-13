@@ -120,6 +120,30 @@ describe("downloadAndHash", () => {
     );
   });
 
+  it("hashes decoded content when Content-Length describes a compressed response", async () => {
+    const data = "decompressed content".repeat(10);
+    const response = {
+      ...mockResponse(data),
+      headers: new Headers({ "content-encoding": "gzip", "content-length": "35" }),
+    };
+    global.fetch = mock(() => Promise.resolve(response)) as any;
+
+    const result = await downloadAndHash("https://example.com/compressed");
+    expect(result.sha256).toBe(createHash("sha256").update(data).digest("hex"));
+    expect(result.size).toBe(Buffer.byteLength(data));
+    expect(result.buffer!.toString()).toBe(data);
+  });
+
+  it("rejects truncated identity-encoded responses", async () => {
+    const response = {
+      ...mockResponse("short"),
+      headers: new Headers({ "content-encoding": "identity", "content-length": "1000" }),
+    };
+    global.fetch = mock(() => Promise.resolve(response)) as any;
+
+    await expect(downloadAndHash("https://example.com/truncated")).rejects.toThrow(/truncated/);
+  });
+
 it("handles multi-chunk streams correctly", async () => {
     const chunk1 = Buffer.from("hello ");
     const chunk2 = Buffer.from("world");
