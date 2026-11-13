@@ -23,6 +23,8 @@ import {
   setHomebrewCoreFormulaOverrideForTests,
   isHomebrewCoreFormulaName,
   isHomebrewCaskToken,
+  deriveTapSlugFromRemote,
+  resolveBrewInstallTarget,
 } from "../../lib/utils.ts";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -652,6 +654,67 @@ describe("isCliPlatformZipRelease", () => {
         "swift-outdated-0.15.3-linux.zip",
       ]),
     ).toBe(true);
+  });
+});
+
+describe("deriveTapSlugFromRemote", () => {
+  it("derives the slug from an HTTPS GitHub remote", () => {
+    expect(
+      deriveTapSlugFromRemote("https://github.com/tariqwest/homebrew-tap.git"),
+    ).toBe("tariqwest/tap");
+  });
+
+  it("derives the slug from an SSH GitHub remote", () => {
+    expect(
+      deriveTapSlugFromRemote("git@github.com:tariqwest/homebrew-allbrew.git"),
+    ).toBe("tariqwest/allbrew");
+  });
+
+  it("handles remotes without a .git suffix or trailing slash", () => {
+    expect(deriveTapSlugFromRemote("https://github.com/user/homebrew-x/")).toBe(
+      "user/x",
+    );
+    expect(deriveTapSlugFromRemote("https://github.com/user/homebrew-x")).toBe(
+      "user/x",
+    );
+  });
+
+  it("returns null when no GitHub remote can be parsed", () => {
+    expect(deriveTapSlugFromRemote("")).toBeNull();
+    expect(deriveTapSlugFromRemote(null)).toBeNull();
+    expect(deriveTapSlugFromRemote("/Users/tariqwest/homebrew-allbrew")).toBeNull();
+  });
+});
+
+describe("resolveBrewInstallTarget", () => {
+  it("uses a tap-qualified name when a slug is known", () => {
+    expect(
+      resolveBrewInstallTarget({
+        tapSlug: "tariqwest/allbrew",
+        name: "deepagents",
+        filePath: "/tmp/Formula/deepagents.rb",
+      }),
+    ).toBe("tariqwest/allbrew/deepagents");
+  });
+
+  it("falls back to the bare name when no slug is known", () => {
+    expect(
+      resolveBrewInstallTarget({
+        tapSlug: null,
+        name: "deepagents",
+        filePath: "/tmp/Formula/deepagents.rb",
+      }),
+    ).toBe("deepagents");
+  });
+
+  it("returns the file path only when there is no package name", () => {
+    expect(
+      resolveBrewInstallTarget({
+        tapSlug: "tariqwest/allbrew",
+        name: "",
+        filePath: "/tmp/Formula/deepagents.rb",
+      }),
+    ).toBe("/tmp/Formula/deepagents.rb");
   });
 });
 

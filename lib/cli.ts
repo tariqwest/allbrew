@@ -43,6 +43,8 @@ import {
   chooseReleaseArtifactKind,
   resolveNonCollidingFormulaName,
   resolveNonCollidingCaskName,
+  resolveBrewInstallTarget,
+  deriveTapSlugFromRemote,
   toFormulaName,
   toCaskToken,
 } from "./utils.ts";
@@ -2708,8 +2710,12 @@ async function brewAutoInstall(result: any, opts: any) {
         const raw = (
           await execFileAsync("git", ["-C", tapPath, "remote", "get-url", "origin"])
         ).stdout.trim();
-        const m = raw.match(/github\.com[:/]([^/]+)\/(homebrew-[^/]+?)(?:\.git)?\/?$/i);
-        if (m) tapSlug = `${m[1]}/${m[2].replace(/^homebrew-/, "")}`;
+        tapSlug = deriveTapSlugFromRemote(raw);
+        // A tap written to but never registered cannot satisfy a by-name
+        // install; register it up front (idempotent).
+        if (tapSlug) {
+          await execFileAsync("brew", ["tap", tapSlug, tapPath]).catch(() => {});
+        }
       } catch {}
     }
     if (tapSlug) await execFileAsync("brew", ["trust", "--tap", tapSlug]).catch(() => {});
@@ -2726,12 +2732,15 @@ async function brewAutoInstall(result: any, opts: any) {
       }).catch(() => {});
     }
   } catch {}
-  // Prefer tap-qualified name for cask installs on HB7 (file path rejected);
-  // formulae still accept file paths when trusted, but tap name also works.
-  const installTarget =
-    isCask && tapSlug && result.name
-      ? `${tapSlug}/${result.name}`
-      : result.filePath;
+  // Homebrew 7 removed path/URL package loading entirely
+  // (`Formulary.loader_for` now rejects anything that is not a package name),
+  // so both formulae and casks must install by tap-qualified name. The tap must
+  // be registered first or the name will not resolve.
+  const installTarget = resolveBrewInstallTarget({
+    tapSlug,
+    name: result.name,
+    filePath: result.filePath,
+  });
   const installArgs = isCask
     ? ["install", "--cask", installTarget]
     : ["install", ...headFlag, installFlag, installTarget];

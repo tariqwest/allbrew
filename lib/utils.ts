@@ -1037,6 +1037,50 @@ export function isBinaryAsset(assetName: string, siblingNames?: string[]) {
 }
 
 /**
+ * Derive the Homebrew tap slug ("user/tap") from a tap checkout's git remote.
+ * `https://github.com/user/homebrew-tap.git` and `git@github.com:user/homebrew-tap.git`
+ * both yield `user/tap`.
+ */
+export function deriveTapSlugFromRemote(
+  remoteUrl: string | null | undefined,
+): string | null {
+  const raw = String(remoteUrl ?? "").trim();
+  if (!raw) return null;
+  const m = raw.match(
+    /github\.com[:/]+([^/]+)\/([^/]+?)(?:\.git)?\/?$/i,
+  );
+  if (!m) return null;
+  const user = m[1];
+  const repo = m[2].replace(/^homebrew-/i, "");
+  if (!user || !repo) return null;
+  return `${user}/${repo}`;
+}
+
+/**
+ * Homebrew 7 removed the ability to load a formula or cask from a filesystem
+ * path (`Formulary.loader_for` rejects anything that is not a package name),
+ * so `brew install --formula /path/to/foo.rb` fails with
+ * "No available formula with the name \"foo\"" even when the file exists.
+ *
+ * Installs must therefore target a tap-qualified name. That name only
+ * resolves once the tap checkout containing the file is registered, so fall
+ * back to the bare name (and let the caller surface Homebrew's error) when no
+ * tap slug is known.
+ */
+export function resolveBrewInstallTarget(options: {
+  tapSlug: string | null | undefined;
+  name: string | null | undefined;
+  filePath: string;
+}): string {
+  const { tapSlug, name, filePath } = options;
+  const token = String(name ?? "").trim();
+  if (!token) return filePath;
+  const slug = String(tapSlug ?? "").trim();
+  if (!slug) return token;
+  return `${slug}/${token}`;
+}
+
+/**
  * True when a GitHub release has at least one macOS arm64/universal binary
  * asset. Intel-only macOS assets are not enough for Apple Silicon Homebrew
  * (formula would only have `on_intel` URLs).
