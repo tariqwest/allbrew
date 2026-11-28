@@ -692,7 +692,7 @@ export async function filterUnreachableScriptArtifacts(
       if (res.status === 405 || res.status === 501 || res.status === 403) {
         res = await fetch(url, {
           method: "GET",
-          headers: { Range: "bytes=0-0" },
+          headers: { "Accept-Encoding": "identity", Range: "bytes=0-0" },
           redirect: "follow",
           signal: AbortSignal.timeout(12_000),
         });

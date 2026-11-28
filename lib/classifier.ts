@@ -213,6 +213,7 @@ async function sniffShellScriptBody(
       headers: {
         "User-Agent": userAgent,
         Accept: "text/plain,*/*;q=0.8",
+        "Accept-Encoding": "identity",
         Range: "bytes=0-1023",
       },
       signal: AbortSignal.timeout(30_000),
@@ -341,6 +342,7 @@ export async function classifyWithHead(url) {
       headers: {
         "User-Agent": CLASSIFY_UA_CURL,
         Accept: "text/plain,*/*;q=0.8",
+        "Accept-Encoding": "identity",
         Range: "bytes=0-1023",
       },
       signal: AbortSignal.timeout(30_000),
