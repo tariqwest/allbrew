@@ -1,5 +1,9 @@
 import { classify } from "./classifier.ts";
-import { detectScriptInstall } from "./analyzer.ts";
+import {
+  detectScriptInstall,
+  detectInstallMethod,
+  type InstallMethodHint,
+} from "./analyzer.ts";
 import { assertSafePublicFetchUrl, fetchTextLimited } from "./utils.ts";
 
 export type DiscoverMode = "auto" | "static" | "webview" | "off";
@@ -498,12 +502,44 @@ function guessKindFromUrl(url: string): string {
   return "unknown";
 }
 
+/** Map an analyzer InstallMethodHint to a canonical install candidate URL. */
+export function installMethodHintToUrl(
+  hint: InstallMethodHint | null | undefined,
+): string | null {
+  if (!hint) return null;
+  if (hint.method === "script" && hint.url) return hint.url;
+  if (hint.method === "npm" && hint.package) {
+    return `https://www.npmjs.com/package/${hint.package}`;
+  }
+  if (hint.method === "pip" && hint.package) {
+    return `https://pypi.org/project/${hint.package}`;
+  }
+  if (hint.method === "cargo" && hint.package) {
+    return `https://crates.io/crates/${hint.package}`;
+  }
+  if (hint.method === "gem" && hint.package) {
+    return `https://rubygems.org/gems/${hint.package}`;
+  }
+  if (hint.method === "dotnet" && hint.package) {
+    return `https://www.nuget.org/packages/${hint.package}`;
+  }
+  if (
+    hint.method === "go" &&
+    hint.package &&
+    /^github\.com\/[^/]+\/[^/]+(?:\/.*)?$/i.test(hint.package)
+  ) {
+    return `https://${hint.package}`;
+  }
+  return null;
+}
+
 /**
  * Extract candidate download URLs from HTML/text without executing JS.
  */
 export function extractCandidatesFromHtml(
   html: string,
   pageUrl: string,
+  opts: { nameHint?: string } = {},
 ): DiscoverCandidate[] {
   const found = new Map<string, DiscoverCandidate>();
 
@@ -592,6 +628,11 @@ export function extractCandidatesFromHtml(
     .replace(/<[^>]+>/g, "\n");
   const script = detectScriptInstall(text);
   if (script?.url) add(script.url, "install-command");
+  const method = detectInstallMethod(text, opts.nameHint);
+  if (method) {
+    const methodUrl = installMethodHintToUrl(method);
+    if (methodUrl) add(methodUrl, "install-command");
+  }
 
   return [...found.values()].sort((a, b) => b.score - a.score);
 }
@@ -979,7 +1020,10 @@ export type DiscoverOptions = {
   /** Injected for tests: skip network and parse this HTML as the page body. */
   htmlFixture?: { body: string; finalUrl?: string; contentType?: string };
   /** Injected for tests / callers: webview discover implementation. */
-  webviewDiscover?: (pageUrl: string) => Promise<DiscoverCandidate[]>;
+  webviewDiscover?: (
+    pageUrl: string,
+    opts?: { nameHint?: string },
+  ) => Promise<DiscoverCandidate[]>;
   /** Injected for tests: fetch HTML for download-hub follow-up pages. */
   fetchHubHtml?: (url: string) => Promise<{ body: string; finalUrl?: string }>;
   /**
@@ -1687,7 +1731,9 @@ export async function discoverPageDownloads(
 
   let staticCandidates: DiscoverCandidate[] = [];
   if (isHtml || body.length > 0) {
-    staticCandidates = extractCandidatesFromHtml(body, finalPageUrl);
+    staticCandidates = extractCandidatesFromHtml(body, finalPageUrl, {
+      nameHint: opts.nameHint,
+    });
   }
 
   let method: DiscoverResult["method"] = "static";
@@ -1703,6 +1749,11 @@ export async function discoverPageDownloads(
       c.kind === "cask-dmg" ||
       c.kind === "archive" ||
       c.kind === "bash-script" ||
+      c.kind === "npm-package" ||
+      c.kind === "pip-package" ||
+      c.kind === "cargo-package" ||
+      c.kind === "gem-package" ||
+      c.kind === "dotnet-package" ||
       /\.(dmg|pkg|zip|tgz|tar\.gz|sh)(?:\?|#|$)/i.test(c.url),
   );
   const onlyStoreOrWeak =
@@ -1804,7 +1855,7 @@ export async function discoverPageDownloads(
     if (webviewFn) {
       log("Rendering page in WebView for download discovery…");
       try {
-        const wv = await webviewFn(finalPageUrl);
+        const wv = await webviewFn(finalPageUrl, { nameHint: opts.nameHint });
         const tagged = wv.map((c) => ({ ...c, source: "webview" as const }));
         candidates = mergeCandidates(candidates, tagged);
         method = "webview";
@@ -1867,7 +1918,12 @@ export async function discoverPageDownloads(
             c.kind === "bash-script" ||
             c.kind === "mac-app-store" ||
             c.kind === "setapp-app" ||
-            c.kind === "github-repo",
+            c.kind === "github-repo" ||
+            c.kind === "npm-package" ||
+            c.kind === "pip-package" ||
+            c.kind === "cargo-package" ||
+            c.kind === "gem-package" ||
+            c.kind === "dotnet-package",
         ));
     if (needMas) {
       try {
@@ -2240,14 +2296,21 @@ export function preferNativeInstallersOverStore(
 
 async function loadWebviewDiscover(
   log?: (msg: string) => void,
-): Promise<((pageUrl: string) => Promise<DiscoverCandidate[]>) | null> {
+): Promise<
+  | ((
+      pageUrl: string,
+      opts?: { nameHint?: string },
+    ) => Promise<DiscoverCandidate[]>)
+  | null
+> {
   try {
     const mod = await import("./page-discover-webview.ts");
     if (!mod.isWebViewAvailable()) {
       log?.("Bun.WebView not available; skipping rendered discovery");
       return null;
     }
-    return (pageUrl: string) => mod.discoverWithWebView(pageUrl) as Promise<DiscoverCandidate[]>;
+    return (pageUrl: string, opts?: { nameHint?: string }) =>
+      mod.discoverWithWebView(pageUrl, opts) as Promise<DiscoverCandidate[]>;
   } catch (err: any) {
     log?.(`WebView module unavailable: ${err?.message || err}`);
     return null;

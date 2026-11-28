@@ -1,9 +1,10 @@
 import {
   scoreCandidateUrl,
+  installMethodHintToUrl,
   type DiscoverCandidate,
 } from "./page-discover.ts";
 import { assertSafePublicFetchUrl } from "./utils.ts";
-import { detectScriptInstall } from "./analyzer.ts";
+import { detectScriptInstall, detectInstallMethod } from "./analyzer.ts";
 
 declare const Bun: any;
 
@@ -124,7 +125,11 @@ function contentTypeLooksBinary(ct) {
 
 export async function discoverWithWebView(
   pageUrl: string,
-  opts: { timeoutMs?: number; maxClicks?: number } = {},
+  opts: {
+    timeoutMs?: number;
+    maxClicks?: number;
+    nameHint?: string;
+  } = {},
 ): Promise<DiscoverCandidate[]> {
   if (!isWebViewAvailable()) {
     throw new Error("Bun.WebView is not available in this runtime");
@@ -306,9 +311,7 @@ export async function discoverWithWebView(
         for (const u of navigated) add(u, "navigated");
         for (const n of networkUrls) add(n.url, n.why);
 
-        // Patch rendered bashinstall one-liner as install-command candidate (webview variant of
-        // extractCandidatesFromHtml -> detectScriptInstall). This is what the monitored-install
-        // render-judgment helper does for agent judgment, and must also happen in production.
+        // Patch rendered install commands (bashinstall or package manager) as install-command candidates
         try {
           const combinedForDetect = [renderedTextForScript, renderedCodeTextForScript]
             .filter(Boolean)
@@ -320,6 +323,14 @@ export async function discoverWithWebView(
           if (hit?.url) {
             // scoreCandidateUrl will promote unknown->bash-script and add +85 install-command-boost
             add(hit.url, "install-command");
+          }
+          const methodHit =
+            detectInstallMethod(combinedForDetect, opts.nameHint) ||
+            detectInstallMethod(renderedTextForScript, opts.nameHint) ||
+            detectInstallMethod(renderedCodeTextForScript, opts.nameHint);
+          if (methodHit) {
+            const methodUrl = installMethodHintToUrl(methodHit);
+            if (methodUrl) add(methodUrl, "install-command");
           }
         } catch {}
 
@@ -372,7 +383,7 @@ export async function discoverWithWebView(
                     : [];
                 for (const item of more) add(item?.url, `post-click:${cta.text}`);
               } catch {}
-              // Re-check rendered text after click for newly revealed curl|bash one-liners
+              // Re-check rendered text after click for newly revealed install commands
               try {
                 const t2 = await view.evaluate(`document.body ? document.body.innerText : ""`);
                 let text2 = typeof t2 === "string" ? t2 : t2 != null ? String(t2) : "";
@@ -383,6 +394,11 @@ export async function discoverWithWebView(
                 }
                 const hit2 = detectScriptInstall(text2);
                 if (hit2?.url) add(hit2.url, "install-command");
+                const methodHit2 = detectInstallMethod(text2, opts.nameHint);
+                if (methodHit2) {
+                  const methodUrl2 = installMethodHintToUrl(methodHit2);
+                  if (methodUrl2) add(methodUrl2, "install-command");
+                }
               } catch {}
 
               if (candidates.some((c) => looksLikeArtifactUrl(c.url) && c.score >= 90)) {

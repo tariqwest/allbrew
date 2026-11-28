@@ -204,6 +204,52 @@ describe("discoverPageDownloads with fixtures", () => {
     expect(result.chosen?.url).toBe("https://starship.rs/install.sh");
   });
 
+  it("extracts npm install -g command from html as npm-package candidate", () => {
+    const html = `<div class="install"><code>npm install -g @emend-ai/utim</code></div>`;
+    const cands = extractCandidatesFromHtml(html, "https://utim.dev/features#install");
+    const npmCand = cands.find((c) => c.kind === "npm-package");
+    expect(npmCand).toBeTruthy();
+    expect(npmCand!.url).toBe("https://www.npmjs.com/package/@emend-ai/utim");
+    expect(npmCand!.evidence).toContain("install-command");
+    expect(npmCand!.score).toBeGreaterThanOrEqual(180);
+  });
+
+  it("extracts pip install command from html as pip-package candidate", () => {
+    const html = `<pre>pip install my-tool</pre>`;
+    const cands = extractCandidatesFromHtml(html, "https://example.com/docs");
+    const pipCand = cands.find((c) => c.kind === "pip-package");
+    expect(pipCand).toBeTruthy();
+    expect(pipCand!.url).toBe("https://pypi.org/project/my-tool");
+  });
+
+  it("extracts cargo install command from html as cargo-package candidate", () => {
+    const html = `<code>cargo install ripgrep-all</code>`;
+    const cands = extractCandidatesFromHtml(html, "https://example.com");
+    const cargoCand = cands.find((c) => c.kind === "cargo-package");
+    expect(cargoCand).toBeTruthy();
+    expect(cargoCand!.url).toBe("https://crates.io/crates/ripgrep-all");
+  });
+
+  it("discoverPageDownloads chooses npm-package over fallback MAS search", async () => {
+    const html = `<div id="install"><code>npm i -g @emend-ai/utim</code></div>`;
+    const result = await discoverPageDownloads("https://utim.dev/features#install", {
+      mode: "static",
+      htmlFixture: { body: html, finalUrl: "https://utim.dev/features#install" },
+      nameHint: "utim",
+      itunesSearch: async () => [
+        {
+          kind: "mac-software",
+          trackId: 1482578737,
+          trackName: "uTime Universal",
+          sellerUrl: "https://example.com",
+        },
+      ],
+    });
+    expect(result.chosen?.kind).toBe("npm-package");
+    expect(result.chosen?.url).toBe("https://www.npmjs.com/package/@emend-ai/utim");
+    expect(result.chosen?.score).toBeGreaterThanOrEqual(180);
+  });
+
   it("escalates empty SPA shell to webview inject and merges", async () => {
     const html = readFileSync(resolve(fixtures, "spa-shell.html"), "utf-8");
     const result = await discoverPageDownloads("https://spa.example/", {
