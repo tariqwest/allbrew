@@ -1,0 +1,222 @@
+diff --git a/lib/classifier.ts b/lib/classifier.ts
+index 02ef100..9cda29c 100644
+--- a/lib/classifier.ts
++++ b/lib/classifier.ts
+@@ -213,6 +213,7 @@ async function sniffShellScriptBody(
+       headers: {
+         "User-Agent": userAgent,
+         Accept: "text/plain,*/*;q=0.8",
++        "Accept-Encoding": "identity",
+         Range: "bytes=0-1023",
+       },
+       signal: AbortSignal.timeout(30_000),
+@@ -341,6 +342,7 @@ export async function classifyWithHead(url) {
+       headers: {
+         "User-Agent": CLASSIFY_UA_CURL,
+         Accept: "text/plain,*/*;q=0.8",
++        "Accept-Encoding": "identity",
+         Range: "bytes=0-1023",
+       },
+       signal: AbortSignal.timeout(30_000),
+diff --git a/lib/generators/install-script.ts b/lib/generators/install-script.ts
+index f2b2393..7bcb008 100644
+--- a/lib/generators/install-script.ts
++++ b/lib/generators/install-script.ts
+@@ -56,6 +56,46 @@ export type InstallScriptFlags = {
+   installScriptRewrite?: boolean;
+ };
+ 
++/**
++ * XDG base directories mapped to their spec-default paths relative to `$HOME`.
++ * The formula sandboxes `HOME` to `buildpath`, so these resolve inside the build
++ * while staying distinct from each other (installers derive receipt/lock paths
++ * from one root and bin paths from another).
++ */
++const XDG_HOME_DIRS: Record<string, string> = {
++  XDG_CONFIG_HOME: ".config",
++  XDG_CACHE_HOME: ".cache",
++  XDG_DATA_HOME: ".local/share",
++  XDG_STATE_HOME: ".local/state",
++};
++
++/**
++ * Detect third-party tools a vendor install script bootstraps or shells out to.
++ * Homebrew only exposes dependency bin directories on the build PATH, so a tool
++ * the script looks up by name must be declared as a dependency instead of being
++ * installed by the script itself.
++ */
++export function detectInstallScriptDependencies(scriptText: string): string[] {
++  const text = String(scriptText || "");
++  if (!text) return [];
++
++  const deps: string[] = [];
++  if (
++    /astral\.sh\/uv\/install\.sh/i.test(text) ||
++    /\buv\s+tool\s+install\b/.test(text) ||
++    /\binstall_uv\b/.test(text)
++  ) {
++    deps.push("uv");
++  }
++
++  return deps;
++}
++
++function buildDependenciesLines(deps: string[]): string {
++  if (deps.length === 0) return "";
++  return deps.map((dep) => `  depends_on "${dep}" => :build\n`).join("") + "\n";
++}
++
+ type FlagKind =
+   | "boolean"
+   | "version"
+@@ -336,6 +376,13 @@ export function detectInstallScriptFlags(
+     } else if (/_INSTALL$/.test(name) || name === "INSTALL") {
+       // e.g. DENO_INSTALL: a top-level directory where the script appends /bin.
+       env[name] = "buildpath.to_s";
++    } else if (name === "XDG_BIN_HOME") {
++      env[name] = '(buildpath/"bin").to_s';
++    } else if (XDG_HOME_DIRS[name]) {
++      // Keep each XDG root distinct: installers derive receipt/lock paths from
++      // XDG_CONFIG_HOME while writing binaries to XDG_BIN_HOME, so collapsing
++      // them all into one dot-directory makes the two paths collide.
++      env[name] = `(buildpath/"${XDG_HOME_DIRS[name]}").to_s`;
+     } else if (/_HOME$/.test(name)) {
+       // Volta, etc.  Dot-prefixed app home under buildpath.
+       const app = binName.toLowerCase();
+@@ -565,6 +612,9 @@ export async function collectInstallScriptPayload(
+     licenseLine: license ? `  license ${rubyString(license)}\n` : "",
+     scriptFilename: rubyEscape(filename),
+     livecheckBlock: urlVersionLivecheckBlock(url),
++    dependenciesLines: buildDependenciesLines(
++      detectInstallScriptDependencies(scriptText),
++    ),
+     allbrewDependency: "",
+     testBinName: rubyEscape(binName),
+     serviceBlock: buildServiceBlock(serviceFromOptions(options, name), name),
+diff --git a/lib/page-discover.ts b/lib/page-discover.ts
+index 947fda8..31f04e4 100644
+--- a/lib/page-discover.ts
++++ b/lib/page-discover.ts
+@@ -692,7 +692,7 @@ export async function filterUnreachableScriptArtifacts(
+       if (res.status === 405 || res.status === 501 || res.status === 403) {
+         res = await fetch(url, {
+           method: "GET",
+-          headers: { Range: "bytes=0-0" },
++          headers: { "Accept-Encoding": "identity", Range: "bytes=0-0" },
+           redirect: "follow",
+           signal: AbortSignal.timeout(12_000),
+         });
+diff --git a/lib/template-payload.ts b/lib/template-payload.ts
+index bb74693..8e98562 100644
+--- a/lib/template-payload.ts
++++ b/lib/template-payload.ts
+@@ -114,6 +114,13 @@ export type InstallScriptPayload = FormulaCommonFields & {
+   sha256: string;
+   scriptFilename: string;
+   livecheckBlock: string;
++  /**
++   * Pre-rendered `depends_on` lines for tools the vendor script shells out to
++   * (pre-indented, trailing newline or empty). Homebrew only puts dependency
++   * bin dirs on the build PATH, so any tool the script looks up by name must be
++   * declared here rather than installed by the script itself.
++   */
++  dependenciesLines?: string;
+   /** Extra ENV lines inside `def install` (pre-indented, trailing newline or empty). */
+   installEnvLines: string;
+   /** Ruby fragment after `cached_download.to_s` for script args, e.g. `, "--yes"`. */
+diff --git a/lib/templates/formula/install-script.ts b/lib/templates/formula/install-script.ts
+index 24a8923..99f2d86 100644
+--- a/lib/templates/formula/install-script.ts
++++ b/lib/templates/formula/install-script.ts
+@@ -36,7 +36,7 @@ export default function renderInstallScript(p: InstallScriptPayload): string {
+   version "${p.version}"
+   sha256 "${p.sha256}"
+ ${p.licenseLine}
+-${p.livecheckBlock}${p.allbrewDependency ? `  depends_on "${p.allbrewDependency}"\n\n` : ""}  def install
++${p.livecheckBlock}${p.allbrewDependency ? `  depends_on "${p.allbrewDependency}"\n\n` : ""}${p.dependenciesLines || ""}  def install
+     ENV["PREFIX"] = prefix.to_s
+     ENV["DESTDIR"] = prefix.to_s
+     # Many vendor installers honor PREFIX/DESTDIR; others ignore them and write under $HOME
+diff --git a/tests/unit/generators/install-script.test.ts b/tests/unit/generators/install-script.test.ts
+index a5486f2..5c15056 100644
+--- a/tests/unit/generators/install-script.test.ts
++++ b/tests/unit/generators/install-script.test.ts
+@@ -1,9 +1,11 @@
+ import { describe, it, expect, mock, beforeEach } from "bun:test";
+ import {
+   collectInstallScriptPayload,
++  detectInstallScriptDependencies,
+   detectInstallScriptFlags,
+ } from "../../../lib/generators/install-script.ts";
+ import { downloadAndHash } from "../../../lib/sha256.ts";
++import { renderFormula } from "../../../lib/template-renderer.ts";
+ 
+ const MOCK_SCRIPT = '#!/bin/bash\n# FORCE=1 skips prompts\nif [ "$FORCE" = "1" ]; then true; fi\n';
+ 
+@@ -179,6 +181,41 @@ describe("detectInstallScriptFlags", () => {
+     );
+     expect(flags.installScriptRewrite).toBe(false);
+   });
++
++  it("maps XDG roots to distinct directories instead of one dot-app home", () => {
++    const flags = detectInstallScriptFlags(
++      'XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"\nXDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"\nXDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"\nXDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"\nXDG_BIN_HOME="${XDG_BIN_HOME:-$HOME/.local/bin}"\n',
++      "deepagents",
++    );
++    expect(flags.env.XDG_BIN_HOME).toBe('(buildpath/"bin").to_s');
++    expect(flags.env.XDG_CONFIG_HOME).toBe('(buildpath/".config").to_s');
++    expect(flags.env.XDG_CACHE_HOME).toBe('(buildpath/".cache").to_s');
++    expect(flags.env.XDG_DATA_HOME).toBe('(buildpath/".local/share").to_s');
++    expect(flags.env.XDG_STATE_HOME).toBe('(buildpath/".local/state").to_s');
++
++    const roots = Object.values(flags.env);
++    expect(new Set(roots).size).toBe(roots.length);
++  });
++
++  it("still collapses non-XDG app homes to the dot-app directory", () => {
++    const flags = detectInstallScriptFlags(
++      'VOLTA_HOME="${VOLTA_HOME:-$HOME/.volta}"\n',
++      "volta",
++    );
++    expect(flags.env.VOLTA_HOME).toBe('(buildpath/".volta").to_s');
++  });
++
++  it("detects uv bootstrap so a formula can declare the dependency", () => {
++    expect(
++      detectInstallScriptDependencies(
++        'curl -fsSL https://astral.sh/uv/install.sh -o "$uv_script"\n',
++      ),
++    ).toEqual(["uv"]);
++    expect(detectInstallScriptDependencies("uv tool install foo\n")).toEqual([
++      "uv",
++    ]);
++    expect(detectInstallScriptDependencies("echo nothing here\n")).toEqual([]);
++  });
+ });
+ 
+ describe("detectInstallScriptShell", () => {
+@@ -333,6 +370,24 @@ describe("collectInstallScriptPayload", () => {
+     expect(payload.allbrewDependency).toBe("");
+   });
+ 
++  it("emits no dependencies for a script that bootstraps nothing", async () => {
++    const payload = await collectInstallScriptPayload(
++      "https://starship.rs/install.sh",
++    );
++    expect(payload.dependenciesLines).toBe("");
++  });
++
++  it("emits a build dependency on uv when the script bootstraps uv", async () => {
++    mockDownloadText(
++      '#!/bin/bash\nif ! command -v uv; then\n  curl -fsSL https://astral.sh/uv/install.sh | sh\nfi\nuv tool install deepagents-code\n',
++    );
++    const payload = await collectInstallScriptPayload(
++      "https://langch.in/dcode",
++    );
++    expect(payload.dependenciesLines).toBe('  depends_on "uv" => :build\n\n');
++    expect(renderFormula(payload)).toContain('  depends_on "uv" => :build\n');
++  });
++
+   it("strips query params from filename", async () => {
+     const payload = await collectInstallScriptPayload(
+       "https://example.com/install.sh?version=latest",

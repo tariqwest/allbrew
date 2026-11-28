@@ -36,7 +36,7 @@ export default function renderInstallScript(p: InstallScriptPayload): string {
   version "${p.version}"
   sha256 "${p.sha256}"
 ${p.licenseLine}
-${p.livecheckBlock}${p.allbrewDependency ? `  depends_on "${p.allbrewDependency}"\n\n` : ""}  def install
+${p.livecheckBlock}${p.allbrewDependency ? `  depends_on "${p.allbrewDependency}"\n\n` : ""}${p.dependenciesLines || ""}  def install
     ENV["PREFIX"] = prefix.to_s
     ENV["DESTDIR"] = prefix.to_s
     # Many vendor installers honor PREFIX/DESTDIR; others ignore them and write under $HOME

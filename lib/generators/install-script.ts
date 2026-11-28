@@ -56,6 +56,46 @@ export type InstallScriptFlags = {
   installScriptRewrite?: boolean;
 };
 
+/**
+ * XDG base directories mapped to their spec-default paths relative to `$HOME`.
+ * The formula sandboxes `HOME` to `buildpath`, so these resolve inside the build
+ * while staying distinct from each other (installers derive receipt/lock paths
+ * from one root and bin paths from another).
+ */
+const XDG_HOME_DIRS: Record<string, string> = {
+  XDG_CONFIG_HOME: ".config",
+  XDG_CACHE_HOME: ".cache",
+  XDG_DATA_HOME: ".local/share",
+  XDG_STATE_HOME: ".local/state",
+};
+
+/**
+ * Detect third-party tools a vendor install script bootstraps or shells out to.
+ * Homebrew only exposes dependency bin directories on the build PATH, so a tool
+ * the script looks up by name must be declared as a dependency instead of being
+ * installed by the script itself.
+ */
+export function detectInstallScriptDependencies(scriptText: string): string[] {
+  const text = String(scriptText || "");
+  if (!text) return [];
+
+  const deps: string[] = [];
+  if (
+    /astral\.sh\/uv\/install\.sh/i.test(text) ||
+    /\buv\s+tool\s+install\b/.test(text) ||
+    /\binstall_uv\b/.test(text)
+  ) {
+    deps.push("uv");
+  }
+
+  return deps;
+}
+
+function buildDependenciesLines(deps: string[]): string {
+  if (deps.length === 0) return "";
+  return deps.map((dep) => `  depends_on "${dep}" => :build\n`).join("") + "\n";
+}
+
 type FlagKind =
   | "boolean"
   | "version"
@@ -336,6 +376,13 @@ export function detectInstallScriptFlags(
     } else if (/_INSTALL$/.test(name) || name === "INSTALL") {
       // e.g. DENO_INSTALL: a top-level directory where the script appends /bin.
       env[name] = "buildpath.to_s";
+    } else if (name === "XDG_BIN_HOME") {
+      env[name] = '(buildpath/"bin").to_s';
+    } else if (XDG_HOME_DIRS[name]) {
+      // Keep each XDG root distinct: installers derive receipt/lock paths from
+      // XDG_CONFIG_HOME while writing binaries to XDG_BIN_HOME, so collapsing
+      // them all into one dot-directory makes the two paths collide.
+      env[name] = `(buildpath/"${XDG_HOME_DIRS[name]}").to_s`;
     } else if (/_HOME$/.test(name)) {
       // Volta, etc.  Dot-prefixed app home under buildpath.
       const app = binName.toLowerCase();
@@ -565,6 +612,9 @@ export async function collectInstallScriptPayload(
     licenseLine: license ? `  license ${rubyString(license)}\n` : "",
     scriptFilename: rubyEscape(filename),
     livecheckBlock: urlVersionLivecheckBlock(url),
+    dependenciesLines: buildDependenciesLines(
+      detectInstallScriptDependencies(scriptText),
+    ),
     allbrewDependency: "",
     testBinName: rubyEscape(binName),
     serviceBlock: buildServiceBlock(serviceFromOptions(options, name), name),

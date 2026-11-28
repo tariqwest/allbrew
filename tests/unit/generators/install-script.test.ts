@@ -1,9 +1,11 @@
 import { describe, it, expect, mock, beforeEach } from "bun:test";
 import {
   collectInstallScriptPayload,
+  detectInstallScriptDependencies,
   detectInstallScriptFlags,
 } from "../../../lib/generators/install-script.ts";
 import { downloadAndHash } from "../../../lib/sha256.ts";
+import { renderFormula } from "../../../lib/template-renderer.ts";
 
 const MOCK_SCRIPT = '#!/bin/bash\n# FORCE=1 skips prompts\nif [ "$FORCE" = "1" ]; then true; fi\n';
 
@@ -179,6 +181,41 @@ describe("detectInstallScriptFlags", () => {
     );
     expect(flags.installScriptRewrite).toBe(false);
   });
+
+  it("maps XDG roots to distinct directories instead of one dot-app home", () => {
+    const flags = detectInstallScriptFlags(
+      'XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"\nXDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"\nXDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"\nXDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"\nXDG_BIN_HOME="${XDG_BIN_HOME:-$HOME/.local/bin}"\n',
+      "deepagents",
+    );
+    expect(flags.env.XDG_BIN_HOME).toBe('(buildpath/"bin").to_s');
+    expect(flags.env.XDG_CONFIG_HOME).toBe('(buildpath/".config").to_s');
+    expect(flags.env.XDG_CACHE_HOME).toBe('(buildpath/".cache").to_s');
+    expect(flags.env.XDG_DATA_HOME).toBe('(buildpath/".local/share").to_s');
+    expect(flags.env.XDG_STATE_HOME).toBe('(buildpath/".local/state").to_s');
+
+    const roots = Object.values(flags.env);
+    expect(new Set(roots).size).toBe(roots.length);
+  });
+
+  it("still collapses non-XDG app homes to the dot-app directory", () => {
+    const flags = detectInstallScriptFlags(
+      'VOLTA_HOME="${VOLTA_HOME:-$HOME/.volta}"\n',
+      "volta",
+    );
+    expect(flags.env.VOLTA_HOME).toBe('(buildpath/".volta").to_s');
+  });
+
+  it("detects uv bootstrap so a formula can declare the dependency", () => {
+    expect(
+      detectInstallScriptDependencies(
+        'curl -fsSL https://astral.sh/uv/install.sh -o "$uv_script"\n',
+      ),
+    ).toEqual(["uv"]);
+    expect(detectInstallScriptDependencies("uv tool install foo\n")).toEqual([
+      "uv",
+    ]);
+    expect(detectInstallScriptDependencies("echo nothing here\n")).toEqual([]);
+  });
 });
 
 describe("detectInstallScriptShell", () => {
@@ -331,6 +368,24 @@ describe("collectInstallScriptPayload", () => {
       "https://starship.rs/install.sh",
     );
     expect(payload.allbrewDependency).toBe("");
+  });
+
+  it("emits no dependencies for a script that bootstraps nothing", async () => {
+    const payload = await collectInstallScriptPayload(
+      "https://starship.rs/install.sh",
+    );
+    expect(payload.dependenciesLines).toBe("");
+  });
+
+  it("emits a build dependency on uv when the script bootstraps uv", async () => {
+    mockDownloadText(
+      '#!/bin/bash\nif ! command -v uv; then\n  curl -fsSL https://astral.sh/uv/install.sh | sh\nfi\nuv tool install deepagents-code\n',
+    );
+    const payload = await collectInstallScriptPayload(
+      "https://langch.in/dcode",
+    );
+    expect(payload.dependenciesLines).toBe('  depends_on "uv" => :build\n\n');
+    expect(renderFormula(payload)).toContain('  depends_on "uv" => :build\n');
   });
 
   it("strips query params from filename", async () => {

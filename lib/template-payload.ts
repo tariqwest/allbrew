@@ -114,6 +114,13 @@ export type InstallScriptPayload = FormulaCommonFields & {
   sha256: string;
   scriptFilename: string;
   livecheckBlock: string;
+  /**
+   * Pre-rendered `depends_on` lines for tools the vendor script shells out to
+   * (pre-indented, trailing newline or empty). Homebrew only puts dependency
+   * bin dirs on the build PATH, so any tool the script looks up by name must be
+   * declared here rather than installed by the script itself.
+   */
+  dependenciesLines?: string;
   /** Extra ENV lines inside `def install` (pre-indented, trailing newline or empty). */
   installEnvLines: string;
   /** Ruby fragment after `cached_download.to_s` for script args, e.g. `, "--yes"`. */
