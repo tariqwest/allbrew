@@ -36,11 +36,17 @@ export function detectBinNameFromInstallScript(
     /\bAPP_NAME\s*=\s*["']?([A-Za-z0-9._-]+)["']?/,
     /\bBIN\s*=\s*["']([A-Za-z0-9._-]+)["']/,
   ];
+  let fallback: string | null = null;
   for (const re of patterns) {
-    const m = scriptText.match(re);
-    if (m?.[1] && m[1].length < 64) return m[1];
+    const globalRe = new RegExp(re.source, `${re.flags}g`);
+    for (const match of scriptText.matchAll(globalRe)) {
+      const candidate = match[1];
+      if (!candidate || candidate.length >= 64) continue;
+      if (!fallback) fallback = candidate;
+      if (!/\.exe$/i.test(candidate)) return candidate;
+    }
   }
-  return null;
+  return fallback;
 }
 
 export type InstallScriptValueArg = {
@@ -122,8 +128,6 @@ const FLAG_CATALOG: FlagDef[] = [
   { arg: "--noninteractive", env: "NONINTERACTIVE", kind: "boolean" },
   { arg: "--no-confirm", kind: "boolean" },
   { arg: "--no-prompt", kind: "boolean" },
-  { arg: "--force", env: "FORCE", kind: "boolean" },
-  { arg: "-f", env: "FORCE", kind: "boolean" },
   { arg: "--accept-license", env: "ACCEPT_LICENSE", kind: "boolean" },
   // quiet output
   { arg: "--quiet", env: "QUIET", kind: "boolean" },
@@ -277,9 +281,6 @@ export function detectInstallScriptFlags(
   const ensureBinDir = true;
 
   // Generic confirmation / CI env variables.
-  if (/\bFORCE\b/.test(text) || /\$\{?FORCE\}?/.test(text)) {
-    env.FORCE = "1";
-  }
   if (/\bYES\b/.test(text) && /confirm|prompt|read\s+/i.test(text)) {
     env.YES = "1";
   }
@@ -336,9 +337,6 @@ export function detectInstallScriptFlags(
   if (args.includes("--yes") && args.includes("-y")) {
     args.splice(args.indexOf("-y"), 1);
   }
-  if (args.includes("--force") && args.includes("-f")) {
-    args.splice(args.indexOf("-f"), 1);
-  }
 
   // Promote non-interactive mode to the front of the argument list.
   if (args.includes("--non-interactive")) {
@@ -351,12 +349,18 @@ export function detectInstallScriptFlags(
   // bare forms (INSTALL_DIR, BIN_DIR, BINDIR, NO_MODIFY_PATH, NO_MODIFY, INSTALL).
   // Bare HOME/DIR/QUIET/SILENT are too generic and are handled by explicit flags above.
   const envPattern =
-    /\b((?:[A-Z][A-Z0-9_]*_)(?:NO_MODIFY_PATH|NO_MODIFY|QUIET|SILENT|INSTALL_DIR|INSTALL_PATH|INSTALL|BIN_DIR|BINDIR|HOME|DIR)|(?:NO_MODIFY_PATH|NO_MODIFY|INSTALL_DIR|INSTALL_PATH|INSTALL|BIN_DIR|BINDIR))\b/g;
+    /\b((?:[A-Z][A-Z0-9_]*_)(?:NO_MODIFY_PATH|NO_MODIFY|QUIET|SILENT|INSTALL_DIR|INSTALL_PATH|INSTALL|BIN_DIR|BINDIR|PREFIX|HOME|DIR)|(?:NO_MODIFY_PATH|NO_MODIFY|INSTALL_DIR|INSTALL_PATH|INSTALL|BIN_DIR|BINDIR))\b/g;
   const envNames = [...text.matchAll(envPattern)].map((m) => m[1]);
+  const customPrefixNames = new Set(
+    [...text.matchAll(/\$\{([A-Z][A-Z0-9_]*_PREFIX):-([^}]+)\}/g)]
+      .filter((m) => /^(?:\$HOME|~|\/)/.test(m[2]))
+      .map((m) => m[1]),
+  );
   const seen = new Set<string>();
   for (const name of envNames) {
     if (seen.has(name)) continue;
     seen.add(name);
+    if (name.endsWith("_PREFIX") && !customPrefixNames.has(name)) continue;
 
     if (/_NO_MODIFY_PATH$/.test(name) || /_NO_MODIFY$/.test(name)) {
       env[name] = "1";
@@ -376,6 +380,8 @@ export function detectInstallScriptFlags(
     } else if (/_INSTALL$/.test(name) || name === "INSTALL") {
       // e.g. DENO_INSTALL: a top-level directory where the script appends /bin.
       env[name] = "buildpath.to_s";
+    } else if (/_PREFIX$/.test(name)) {
+      env[name] = "prefix.to_s";
     } else if (name === "XDG_BIN_HOME") {
       env[name] = '(buildpath/"bin").to_s';
     } else if (XDG_HOME_DIRS[name]) {
@@ -576,7 +582,15 @@ export async function collectInstallScriptPayload(
   if (!flags.valueArgs) flags.valueArgs = [];
 
   // Allow explicit option overrides
-  if (options.force === true) flags.env.FORCE = "1";
+  if (options.force === true) {
+    flags.env.FORCE = "1";
+    const forceArg = isFlagDocumented(scriptText, "--force")
+      ? "--force"
+      : isFlagDocumented(scriptText, "-f")
+        ? "-f"
+        : null;
+    if (forceArg && !flags.args.includes(forceArg)) flags.args.push(forceArg);
+  }
   if (Array.isArray(options.scriptArgs)) {
     for (const a of options.scriptArgs) {
       if (!flags.args.includes(a)) flags.args.push(a);
@@ -623,6 +637,10 @@ export async function collectInstallScriptPayload(
     ensureBinDir: rubyBits.ensureBinDir,
     scriptShell: rubyBits.scriptShell,
     installScriptRewrite: rubyBits.installScriptRewrite,
+    testUnpinnedVersion: version === UNKNOWN_VERSION && !options.version,
+    installScriptUsesPrefix: Object.keys(flags.env).some((name) =>
+      name.endsWith("_PREFIX"),
+    ),
   };
 }
 

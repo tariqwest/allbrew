@@ -131,6 +131,8 @@ export type InstallScriptPayload = FormulaCommonFields & {
   scriptShell?: "sh" | "bash";
   /** When true, vendor the script to buildpath and rewrite hardcoded install paths / sudo. */
   installScriptRewrite?: boolean;
+  installScriptUsesPrefix?: boolean;
+  testUnpinnedVersion?: boolean;
 };
 
 export type ArchiveBuildPayload = FormulaCommonFields & {

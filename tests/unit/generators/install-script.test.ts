@@ -1,6 +1,7 @@
 import { describe, it, expect, mock, beforeEach } from "bun:test";
 import {
   collectInstallScriptPayload,
+  detectBinNameFromInstallScript,
   detectInstallScriptDependencies,
   detectInstallScriptFlags,
 } from "../../../lib/generators/install-script.ts";
@@ -23,11 +24,11 @@ function mockDownloadText(script: string) {
 }
 
 describe("detectInstallScriptFlags", () => {
-  it("detects FORCE and ensures BIN_DIR", () => {
+  it("does not enable force based only on script text", () => {
     const flags = detectInstallScriptFlags(
       'if [ -n "${FORCE}" ]; then echo force; fi\nBIN_DIR=${BIN_DIR:-$HOME/.local/bin}\n',
     );
-    expect(flags.env.FORCE).toBe("1");
+    expect(flags.env.FORCE).toBeUndefined();
     expect(flags.ensureBinDir).toBe(true);
   });
 
@@ -68,13 +69,13 @@ describe("detectInstallScriptFlags", () => {
     expect(flags.env.QUIET).toBe("1");
   });
 
-  it("detects -f/--force and sets FORCE", () => {
+  it("does not pass documented force options automatically", () => {
     const flags = detectInstallScriptFlags(
       'Usage: install.sh [-f|--force]\nwhile [ $# -gt 0 ]; do\n  case "$1" in\n    -f | --force)\n      FORCE=1\n      shift\n      ;;\n  esac\ndone\n',
     );
-    expect(flags.args).toContain("--force");
+    expect(flags.args).not.toContain("--force");
     expect(flags.args).not.toContain("-f");
-    expect(flags.env.FORCE).toBe("1");
+    expect(flags.env.FORCE).toBeUndefined();
   });
 
   it("passes --version value when the script documents it", () => {
@@ -316,18 +317,21 @@ describe("collectInstallScriptPayload", () => {
     expect(payload.desc).toBe("Cross-shell prompt");
   });
 
-  it("emits FORCE env and ensureBinDir from script text", async () => {
+  it("does not emit FORCE env from script text", async () => {
     const payload = await collectInstallScriptPayload(
       "https://starship.rs/install.sh",
       { name: "starship" },
     );
-    expect(payload.installEnvLines).toContain('ENV["FORCE"]');
+    expect(payload.installEnvLines).not.toContain('ENV["FORCE"]');
     expect(payload.ensureBinDir).toBe(true);
   });
 
   it("honors explicit scriptArgs and force options", async () => {
+    mockDownloadText(
+      'Usage: install.sh [--force]\nif [ "$FORCE" = "1" ]; then true; fi\n',
+    );
     const payload = await collectInstallScriptPayload(
-      "https://example.com/install.sh",
+      "https://example.com/v1.2.3/install.sh",
       {
         name: "agent-deck",
         force: true,
@@ -342,6 +346,38 @@ describe("collectInstallScriptPayload", () => {
     );
     expect(payload.installEnvLines).toContain("FORCE");
     expect(payload.installArgsRuby).toContain("--non-interactive");
+    expect(payload.installArgsRuby).toContain("--force");
+  });
+
+  it("uses custom install prefixes as the formula root", async () => {
+    mockDownloadText(
+      'PRIME_AGENT_RUST_PREFIX="${PRIME_AGENT_RUST_PREFIX:-$HOME/.local}"\nRELEASE_PREFIX="${RELEASE_PREFIX:-v}"\n',
+    );
+    const payload = await collectInstallScriptPayload(
+      "https://example.com/v1.2.3/install.sh",
+      { name: "prime-agent" },
+    );
+    const formula = renderFormula(payload);
+    expect(payload.installScriptUsesPrefix).toBe(true);
+    expect(payload.installEnvLines).toContain(
+      'ENV["PRIME_AGENT_RUST_PREFIX"] = prefix.to_s',
+    );
+    expect(payload.installEnvLines).not.toContain('ENV["RELEASE_PREFIX"]');
+    expect(formula.indexOf("    return")).toBeLessThan(
+      formula.indexOf("    candidates = ["),
+    );
+    expect(formula).toContain('shell_output("#{bin}/prime-agent --version")');
+  });
+
+  it("prefers the Unix binary when an installer defines a Windows executable", () => {
+    const script = [
+      'if [ "$WINDOWS" = "1" ]; then',
+      '  BINARY_NAME="prime-agent.exe"',
+      "else",
+      '  BINARY_NAME="prime-agent"',
+      "fi",
+    ].join("\n");
+    expect(detectBinNameFromInstallScript(script)).toBe("prime-agent");
   });
 
   it("extracts binary name from install script body", async () => {
@@ -521,6 +557,7 @@ describe("collectInstallScriptPayload — version attribute", () => {
     );
     expect(payload.version).toBeTruthy();
     expect(String(payload.version).length).toBeGreaterThan(0);
+    expect(renderFormula(payload)).toContain('refute_empty shell_output("#{bin}/install --version").strip');
   });
 
   it("respects version override", async () => {

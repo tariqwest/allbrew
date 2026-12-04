@@ -51,7 +51,7 @@ ${p.livecheckBlock}${p.allbrewDependency ? `  depends_on "${p.allbrewDependency}
     # point them inside buildpath so the versioned layout is discoverable.
     ENV["WARP_TUI_INSTALL_DIR"] = (buildpath/"warp-tui").to_s
     ENV["WARP_TUI_BIN_DIR"] = (buildpath/"bin").to_s
-${envExtra}${ensureBin}${scriptInvocation}
+${envExtra}${ensureBin}${scriptInvocation}${p.installScriptUsesPrefix ? "    return\n" : ""}
     # Warp Agent CLI uses a versioned layout: $WARP_TUI_INSTALL_DIR/warp-tui/versions/<version>/warp-tui-stable
     # with a symlink $WARP_TUI_BIN_DIR/warp -> .../current/warp-tui-stable. The symlink target
     # is under buildpath and would be broken after install, so install the real binary directly.
@@ -100,7 +100,7 @@ ${envExtra}${ensureBin}${scriptInvocation}
   end
 
 ${p.serviceBlock}  test do
-    assert_match version.to_s, shell_output("#{bin}/${p.testBinName} --version")
+    ${p.testUnpinnedVersion ? 'refute_empty ' : 'assert_match version.to_s, '}shell_output("#{bin}/${p.testBinName} --version")${p.testUnpinnedVersion ? ".strip" : ""}
   end
 end
 `;
