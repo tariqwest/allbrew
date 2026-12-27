@@ -49,3 +49,9 @@ tests/monitored-install-batch/worktrees/
 # Python bytecode from batch tooling
 tests/monitored-install-batch/__pycache__/
 tests/monitored-install-batch/*.bak-pre-catalog-regen
+
+# Graphicle generated code graph artifacts
+.graphicle/
+.graphicle_analysis.json
+.graphicle_build.json
+.graphicle_root
